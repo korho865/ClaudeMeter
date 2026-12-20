@@ -3,7 +3,6 @@ import ServiceManagement
 import SwiftUI
 
 /// The panel shown when the menu bar item is clicked.
-/// The current-session section (Source B) is added in Phase 3.
 struct MenuContentView: View {
     let store: UsageStore
 
@@ -15,18 +14,30 @@ struct MenuContentView: View {
             Text("Usage").font(.headline)
 
             Group {
-                UsageRow(title: "Session (5h)", window: store.fiveHour, yellowAt: yellowAt, redAt: redAt) { resetsAt in
+                UsageRow(title: "Session (5h)", window: store.window(for: .session), yellowAt: yellowAt, redAt: redAt) { resetsAt in
                     Text("resets in \(Text(resetsAt, style: .relative))")
                 }
-                UsageRow(title: "Weekly", window: store.sevenDay, yellowAt: yellowAt, redAt: redAt) { resetsAt in
+                UsageRow(title: "Weekly", window: store.window(for: .weekly), yellowAt: yellowAt, redAt: redAt) { resetsAt in
                     Text("resets \(resetsAt, format: .dateTime.weekday(.abbreviated).hour().minute())")
                 }
             }
             .opacity(store.isDimmed ? 0.5 : 1)
 
+            if store.isUsingFallback {
+                Text("from Claude Code status line")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Divider()
+
+            CurrentSessionSection(status: store.status, yellowAt: yellowAt, redAt: redAt)
+
             Divider()
 
             SettingsSection(store: store)
+
+            InfoSection()
 
             if let message = store.errorMessage {
                 Text(message)
@@ -88,6 +99,63 @@ private struct UsageRow<ResetText: View>: View {
     private var percentText: String {
         guard let percent = window?.percent else { return "–" }
         return "\(Int(min(max(percent, 0), 100).rounded()))%"
+    }
+}
+
+// MARK: - Current session (Source B)
+
+private struct CurrentSessionSection: View {
+    let status: StatusBridge.Snapshot?
+    let yellowAt: Int
+    let redAt: Int
+
+    var body: some View {
+        // Re-evaluates freshness and "updated … ago" while the panel stays open.
+        TimelineView(.periodic(from: .now, by: 30)) { context in
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Current session").font(.headline)
+
+                if let status, status.isFresh(now: context.date) {
+                    let payload = status.payload
+                    let percent = min(max(payload.contextPercent ?? 0, 0), 100)
+                    HStack {
+                        Text("Context")
+                        Spacer()
+                        Text(payload.contextPercent.map { "\(Int(min(max($0, 0), 100).rounded()))%" } ?? "–")
+                            .monospacedDigit()
+                    }
+                    ProgressView(value: percent, total: 100)
+                        .tint(Level(percent: percent, yellowAt: yellowAt, redAt: redAt).color)
+                    Text([payload.modelName, payload.projectName].compactMap { $0 }.joined(separator: " · "))
+                        .font(.caption)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Text("updated \(status.modifiedAt, format: .relative(presentation: .named))")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text("No active Claude Code session")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Info
+
+private struct InfoSection: View {
+    @State private var isExpanded = false
+
+    var body: some View {
+        DisclosureGroup("Info", isExpanded: $isExpanded) {
+            Text("Current session works only with the Claude Code CLI (claude in Terminal). The Claude desktop app and Xcode's Claude integration don't run the status line, so their sessions don't appear there. The usage limits above include all of them.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 6)
+        }
     }
 }
 

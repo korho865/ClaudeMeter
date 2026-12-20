@@ -40,6 +40,8 @@ final class UsageStore {
     private(set) var error: UsageError?
     /// Set while rate limited; doubles on each 429, up to 30 min.
     private(set) var backoffMinutes: Int?
+    /// Latest Claude Code status line data (Source B), fresh or not.
+    private(set) var status: StatusBridge.Snapshot?
 
     @ObservationIgnored private var isFetching = false
     @ObservationIgnored private var lastAttempt: Date?
@@ -67,17 +69,39 @@ final class UsageStore {
         return Date.now.timeIntervalSince(lastSuccess) > Double(refreshMinutes * 60 * 2)
     }
 
-    /// Last good values are shown dimmed while there's an error or they're old.
-    var isDimmed: Bool { error != nil || isStale }
+    /// The status line payload, only while Claude Code wrote it in the last 10 min.
+    var activeSession: StatusPayload? {
+        guard let status, status.isFresh() else { return nil }
+        return status.payload
+    }
+
+    /// True when Source A has failed and the limits come from the status line instead.
+    var isUsingFallback: Bool {
+        error != nil && activeSession?.hasRateLimits == true
+    }
+
+    /// Last good values are shown dimmed while there's an error or they're old,
+    /// unless fresh fallback values are shown instead.
+    var isDimmed: Bool { (error != nil || isStale) && !isUsingFallback }
 
     func window(for limit: BarLimit) -> UsageWindow? {
+        if isUsingFallback, let session = activeSession {
+            switch limit {
+            case .session: return session.fiveHour
+            case .weekly: return session.sevenDay
+            }
+        }
         switch limit {
-        case .session: fiveHour
-        case .weekly: sevenDay
+        case .session: return fiveHour
+        case .weekly: return sevenDay
         }
     }
 
     func menuBarState(for limit: BarLimit) -> MenuBarLabel.State {
+        if isUsingFallback {
+            guard let percent = window(for: limit)?.percent else { return .unavailable }
+            return .value(percent, dimmed: false)
+        }
         if let error, error.hidesValue { return .unavailable }
         if let percent = window(for: limit)?.percent {
             return .value(percent, dimmed: isDimmed)
@@ -125,18 +149,27 @@ final class UsageStore {
 
     /// For panel open and the Refresh button: the endpoint is rate-limited and
     /// shared with Claude Code, so only fetch if the last try was over 60 s ago.
+    /// The status file is local, so it's always re-read.
     func refreshIfStale() {
+        readStatus()
         if let lastAttempt, Date.now.timeIntervalSince(lastAttempt) <= 60 { return }
         Task { await fetch() }
     }
 
     // MARK: Fetching
 
+    /// Reads Source B. Cheap: one small local file.
+    func readStatus() {
+        let snapshot = StatusBridge.read()
+        if snapshot != status { status = snapshot }
+    }
+
     func fetch() async {
         guard !isFetching else { return }
         isFetching = true
         defer { isFetching = false }
         lastAttempt = .now
+        readStatus()
 
         do {
             let token = try await currentToken()

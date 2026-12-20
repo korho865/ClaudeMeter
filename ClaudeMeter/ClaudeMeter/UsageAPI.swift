@@ -195,6 +195,14 @@ nonisolated enum UsageAPI {
     }()
 
     static func fetch(token: String) async throws -> UsageResponse {
+        #if DEBUG
+        // Debug builds only: launch with CLAUDEMETER_FAIL_API=1 to test the Source B
+        // fallback. Fails before any request, so the token goes nowhere.
+        if ProcessInfo.processInfo.environment["CLAUDEMETER_FAIL_API"] != nil {
+            throw UsageError.offline
+        }
+        #endif
+
         var request = URLRequest(url: endpoint)
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         request.setValue("oauth-2025-04-20", forHTTPHeaderField: "anthropic-beta")
