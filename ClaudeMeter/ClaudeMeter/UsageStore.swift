@@ -1,6 +1,35 @@
 import Foundation
 import Observation
 
+/// `@AppStorage` keys and defaults, shared by the views and the store.
+nonisolated enum SettingsKey {
+    static let barLimit = "barLimit"
+    static let showPercent = "showPercent"
+    static let refreshMinutes = "refreshMinutes"
+    static let yellowAt = "yellowAt"
+    static let redAt = "redAt"
+
+    static let refreshChoices = [2, 5, 10]
+    static let defaultRefreshMinutes = 5
+    static let defaultYellowAt = 60
+    static let defaultRedAt = 85
+}
+
+/// Which limit the menu bar shows.
+nonisolated enum BarLimit: String, CaseIterable, Identifiable, Sendable {
+    case session
+    case weekly
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .session: "Session"
+        case .weekly: "Weekly"
+        }
+    }
+}
+
 /// App state: the last good usage values, the current error, and the polling loop.
 @Observable
 @MainActor
@@ -20,14 +49,14 @@ final class UsageStore {
     @ObservationIgnored private var pollTask: Task<Void, Never>?
 
     init() {
-        start()
+        startPolling()
     }
 
     // MARK: Derived state
 
     var refreshMinutes: Int {
-        let value = UserDefaults.standard.integer(forKey: "refreshMinutes")
-        return [2, 5, 10].contains(value) ? value : 5
+        let value = UserDefaults.standard.integer(forKey: SettingsKey.refreshMinutes)
+        return SettingsKey.refreshChoices.contains(value) ? value : SettingsKey.defaultRefreshMinutes
     }
 
     var currentIntervalMinutes: Int { backoffMinutes ?? refreshMinutes }
@@ -38,10 +67,20 @@ final class UsageStore {
         return Date.now.timeIntervalSince(lastSuccess) > Double(refreshMinutes * 60 * 2)
     }
 
-    var menuBarState: MenuBarLabel.State {
+    /// Last good values are shown dimmed while there's an error or they're old.
+    var isDimmed: Bool { error != nil || isStale }
+
+    func window(for limit: BarLimit) -> UsageWindow? {
+        switch limit {
+        case .session: fiveHour
+        case .weekly: sevenDay
+        }
+    }
+
+    func menuBarState(for limit: BarLimit) -> MenuBarLabel.State {
         if let error, error.hidesValue { return .unavailable }
-        if let percent = fiveHour?.percent {
-            return .value(percent, dimmed: error != nil || isStale)
+        if let percent = window(for: limit)?.percent {
+            return .value(percent, dimmed: isDimmed)
         }
         return error == nil ? .loading : .unavailable
     }
@@ -58,15 +97,28 @@ final class UsageStore {
         }
     }
 
-    // MARK: Fetching
+    // MARK: Polling
 
-    func start() {
-        guard pollTask == nil else { return }
+    /// Seconds until the next scheduled fetch, based on the last attempt.
+    private var secondsUntilNextFetch: Double {
+        guard let lastAttempt else { return 0 }
+        let next = lastAttempt.addingTimeInterval(Double(currentIntervalMinutes * 60))
+        return max(0, next.timeIntervalSinceNow)
+    }
+
+    /// (Re)starts the polling loop. Call again after the refresh interval changes;
+    /// the next fetch is scheduled from the last attempt, so this never fetches early.
+    func startPolling() {
+        pollTask?.cancel()
         pollTask = Task { [weak self] in
             while !Task.isCancelled {
-                guard let self else { return }
-                await self.fetch()
-                try? await Task.sleep(for: .seconds(self.currentIntervalMinutes * 60))
+                guard let delay = self?.secondsUntilNextFetch else { return }
+                if delay > 0 {
+                    // Re-check after waking: a manual refresh may have moved the schedule.
+                    try? await Task.sleep(for: .seconds(delay))
+                    continue
+                }
+                await self?.fetch()
             }
         }
     }
@@ -77,6 +129,8 @@ final class UsageStore {
         if let lastAttempt, Date.now.timeIntervalSince(lastAttempt) <= 60 { return }
         Task { await fetch() }
     }
+
+    // MARK: Fetching
 
     func fetch() async {
         guard !isFetching else { return }

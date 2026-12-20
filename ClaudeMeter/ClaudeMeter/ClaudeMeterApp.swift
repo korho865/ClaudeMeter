@@ -15,7 +15,7 @@ struct ClaudeMeterApp: App {
         MenuBarExtra {
             MenuContentView(store: store)
         } label: {
-            MenuBarLabel(state: store.menuBarState, showPercent: true)
+            MenuBarLabel(store: store)
         }
         .menuBarExtraStyle(.window)
     }

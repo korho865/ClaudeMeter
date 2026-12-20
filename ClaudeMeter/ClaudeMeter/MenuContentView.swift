@@ -1,26 +1,38 @@
 import AppKit
+import ServiceManagement
 import SwiftUI
 
 /// The panel shown when the menu bar item is clicked.
-/// Phase 1: usage and footer only. Current session and settings come later.
+/// The current-session section (Source B) is added in Phase 3.
 struct MenuContentView: View {
     let store: UsageStore
+
+    @AppStorage(SettingsKey.yellowAt) private var yellowAt = SettingsKey.defaultYellowAt
+    @AppStorage(SettingsKey.redAt) private var redAt = SettingsKey.defaultRedAt
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Usage").font(.headline)
 
-            UsageRow(title: "Session (5h)", window: store.fiveHour) { resetsAt in
-                Text("resets in \(Text(resetsAt, style: .relative))")
+            Group {
+                UsageRow(title: "Session (5h)", window: store.fiveHour, yellowAt: yellowAt, redAt: redAt) { resetsAt in
+                    Text("resets in \(Text(resetsAt, style: .relative))")
+                }
+                UsageRow(title: "Weekly", window: store.sevenDay, yellowAt: yellowAt, redAt: redAt) { resetsAt in
+                    Text("resets \(resetsAt, format: .dateTime.weekday(.abbreviated).hour().minute())")
+                }
             }
-            UsageRow(title: "Weekly", window: store.sevenDay) { resetsAt in
-                Text("resets \(resetsAt, format: .dateTime.weekday(.abbreviated).hour().minute())")
-            }
+            .opacity(store.isDimmed ? 0.5 : 1)
+
+            Divider()
+
+            SettingsSection(store: store)
 
             if let message = store.errorMessage {
                 Text(message)
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             } else if store.lastSuccess == nil {
                 Text("Loading…")
                     .font(.caption)
@@ -46,20 +58,25 @@ struct MenuContentView: View {
     }
 }
 
+// MARK: - Usage row
+
 private struct UsageRow<ResetText: View>: View {
     let title: String
     let window: UsageWindow?
+    let yellowAt: Int
+    let redAt: Int
     @ViewBuilder let resetText: (Date) -> ResetText
 
     var body: some View {
+        let percent = min(max(window?.percent ?? 0, 0), 100)
         VStack(alignment: .leading, spacing: 4) {
             HStack {
                 Text(title)
                 Spacer()
                 Text(percentText).monospacedDigit()
             }
-            ProgressView(value: min(max(window?.percent ?? 0, 0), 100), total: 100)
-                .tint(.green)
+            ProgressView(value: percent, total: 100)
+                .tint(Level(percent: percent, yellowAt: yellowAt, redAt: redAt).color)
             if let resetsAt = window?.resetsAt {
                 resetText(resetsAt)
                     .font(.caption)
@@ -70,6 +87,88 @@ private struct UsageRow<ResetText: View>: View {
 
     private var percentText: String {
         guard let percent = window?.percent else { return "–" }
-        return "\(Int(percent.rounded()))%"
+        return "\(Int(min(max(percent, 0), 100).rounded()))%"
+    }
+}
+
+// MARK: - Settings
+
+private struct SettingsSection: View {
+    let store: UsageStore
+
+    @AppStorage(SettingsKey.barLimit) private var barLimit = BarLimit.session
+    @AppStorage(SettingsKey.showPercent) private var showPercent = true
+    @AppStorage(SettingsKey.refreshMinutes) private var refreshMinutes = SettingsKey.defaultRefreshMinutes
+    @AppStorage(SettingsKey.yellowAt) private var yellowAt = SettingsKey.defaultYellowAt
+    @AppStorage(SettingsKey.redAt) private var redAt = SettingsKey.defaultRedAt
+
+    @State private var isExpanded = false
+    /// Mirrors `SMAppService.mainApp.status`; never stored by the app itself.
+    @State private var launchAtLogin = false
+    @State private var loginItemNote: String?
+
+    var body: some View {
+        DisclosureGroup("Settings", isExpanded: $isExpanded) {
+            VStack(alignment: .leading, spacing: 8) {
+                Picker("Menu bar shows", selection: $barLimit) {
+                    ForEach(BarLimit.allCases) { limit in
+                        Text(limit.title).tag(limit)
+                    }
+                }
+                .pickerStyle(.segmented)
+
+                Toggle("Show percentage", isOn: $showPercent)
+
+                Picker("Refresh every", selection: $refreshMinutes) {
+                    ForEach(SettingsKey.refreshChoices, id: \.self) { minutes in
+                        Text("\(minutes) min").tag(minutes)
+                    }
+                }
+
+                // Ranges keep yellowAt < redAt. The max/min guards stop a range
+                // from ever being inverted, even with odd stored values.
+                Stepper("Yellow at \(yellowAt)%", value: $yellowAt, in: 5...max(5, redAt - 5), step: 5)
+                Stepper("Red at \(redAt)%", value: $redAt, in: min(100, yellowAt + 5)...100, step: 5)
+
+                Toggle("Launch at login", isOn: Binding(
+                    get: { launchAtLogin },
+                    set: { setLaunchAtLogin($0) }
+                ))
+                if let loginItemNote {
+                    Text(loginItemNote)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(.top, 6)
+        }
+        .onAppear(perform: readLoginItemStatus)
+        .onChange(of: refreshMinutes) {
+            // Reschedule the poll loop for the new interval.
+            store.startPolling()
+        }
+    }
+
+    private func readLoginItemStatus() {
+        let status = SMAppService.mainApp.status
+        launchAtLogin = status == .enabled
+        loginItemNote = status == .requiresApproval
+            ? "Approve ClaudeMeter in System Settings › General › Login Items."
+            : nil
+    }
+
+    private func setLaunchAtLogin(_ enabled: Bool) {
+        do {
+            if enabled {
+                try SMAppService.mainApp.register()
+            } else {
+                try SMAppService.mainApp.unregister()
+            }
+            readLoginItemStatus()
+        } catch {
+            readLoginItemStatus()
+            loginItemNote = "Couldn't change launch at login: \(error.localizedDescription)"
+        }
     }
 }

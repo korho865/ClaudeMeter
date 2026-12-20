@@ -12,19 +12,24 @@ struct MenuBarLabel: View {
         case value(Double, dimmed: Bool)
     }
 
-    let state: State
-    let showPercent: Bool
+    let store: UsageStore
+
+    @AppStorage(SettingsKey.barLimit) private var barLimit = BarLimit.session
+    @AppStorage(SettingsKey.showPercent) private var showPercent = true
+    @AppStorage(SettingsKey.yellowAt) private var yellowAt = SettingsKey.defaultYellowAt
+    @AppStorage(SettingsKey.redAt) private var redAt = SettingsKey.defaultRedAt
 
     var body: some View {
+        let state = store.menuBarState(for: barLimit)
         HStack(spacing: 4) {
-            Image(nsImage: Self.barImage(for: state))
-            if showPercent, let text {
+            Image(nsImage: Self.barImage(for: state, yellowAt: yellowAt, redAt: redAt))
+            if showPercent, let text = Self.text(for: state) {
                 Text(text).monospacedDigit()
             }
         }
     }
 
-    private var text: String? {
+    private static func text(for state: State) -> String? {
         switch state {
         case .loading: nil
         case .unavailable: "–"
@@ -32,17 +37,18 @@ struct MenuBarLabel: View {
         }
     }
 
-    static func barImage(for state: State) -> NSImage {
-        let fraction: Double?
+    static func barImage(for state: State, yellowAt: Int, redAt: Int) -> NSImage {
+        let percent: Double?
         let dimmed: Bool
         switch state {
         case .loading, .unavailable:
-            fraction = nil
+            percent = nil
             dimmed = false
-        case .value(let percent, let isDimmed):
-            fraction = min(max(percent, 0), 100) / 100
+        case .value(let value, let isDimmed):
+            percent = min(max(value, 0), 100)
             dimmed = isDimmed
         }
+        let fillColor = percent.map { Level(percent: $0, yellowAt: yellowAt, redAt: redAt).nsColor }
 
         let image = NSImage(size: NSSize(width: 32, height: 7), flipped: false) { rect in
             let alpha: CGFloat = dimmed ? 0.4 : 1
@@ -54,10 +60,10 @@ struct MenuBarLabel: View {
             outline.stroke()
 
             // Fill, at least as wide as it is tall so small values stay visible.
-            if let fraction, fraction > 0 {
+            if let percent, let fillColor, percent > 0 {
                 var fill = rect.insetBy(dx: 1.5, dy: 1.5)
-                fill.size.width = max(fill.height, fill.width * fraction)
-                NSColor.systemGreen.withAlphaComponent(alpha).setFill()
+                fill.size.width = max(fill.height, fill.width * percent / 100)
+                fillColor.withAlphaComponent(alpha).setFill()
                 NSBezierPath(roundedRect: fill, xRadius: 2, yRadius: 2).fill()
             }
             return true
