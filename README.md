@@ -63,6 +63,32 @@ Restart any running `claude` session. After the next reply, the panel shows the 
 
 ## How it works
 
+```mermaid
+flowchart LR
+    subgraph mac["Your Mac"]
+        KC["macOS Keychain<br/>Claude Code-credentials*"]
+        CLI["Claude Code CLI<br/>(claude in Terminal)"]
+        SH["scripts/<br/>claude-meter-statusline.sh"]
+        FILE["~/.claude/<br/>claude-meter-status.json"]
+        APP(["ClaudeMeter"])
+        MB["Menu bar:<br/>colored bar + %"]
+        PANEL["Panel:<br/>Usage · Current session<br/>Settings · Info"]
+    end
+    API["api.anthropic.com<br/>/api/oauth/usage<br/>(undocumented)"]
+
+    KC -- "1 · OAuth token<br/>(read-only)" --> APP
+    APP -- "2 · GET every 2–10 min" --> API
+    API -- "3 · 5-hour & weekly %<br/>+ reset times" --> APP
+    CLI -- "a · status line JSON<br/>after each reply" --> SH
+    SH -- "b · writes" --> FILE
+    FILE -- "c · context %, model, folder<br/>+ backup limits" --> APP
+    APP --> MB
+    APP --> PANEL
+```
+
+- **Steps 1–3 (usage limits):** ClaudeMeter reads Claude Code's login token from the Keychain and asks Anthropic's usage endpoint how much of the 5-hour and weekly limits you've used. This covers Claude usage from every app: CLI, desktop, web, Xcode.
+- **Steps a–c (current session):** after each reply, the Claude Code CLI runs its status line command. The bridge script saves that JSON to a file, and ClaudeMeter reads the file. If the endpoint fails, the limits in this file are used as a backup.
+
 | Data | Source |
 |---|---|
 | Usage limits | `GET https://api.anthropic.com/api/oauth/usage` (undocumented), authorized with Claude Code's OAuth token from the Keychain |
