@@ -6,16 +6,10 @@ import SwiftUI
 /// A `MenuBarExtra` label only renders simple `Image` and `Text` views, so the
 /// bar is drawn into a non-template `NSImage` to keep its color.
 struct MenuBarLabel: View {
-    enum State: Equatable {
-        case loading
-        case unavailable
-        case value(Double, dimmed: Bool)
-    }
-
     let store: UsageStore
 
-    @AppStorage(SettingsKey.barLimit) private var barLimit = BarLimit.session
-    @AppStorage(SettingsKey.showPercent) private var showPercent = true
+    @AppStorage(SettingsKey.barLimit) private var barLimit = SettingsKey.defaultBarLimit
+    @AppStorage(SettingsKey.showPercent) private var showPercent = SettingsKey.defaultShowPercent
     @AppStorage(SettingsKey.yellowAt) private var yellowAt = SettingsKey.defaultYellowAt
     @AppStorage(SettingsKey.redAt) private var redAt = SettingsKey.defaultRedAt
 
@@ -27,17 +21,30 @@ struct MenuBarLabel: View {
                 Text(text).monospacedDigit()
             }
         }
+        // Read as one element, with the value even when the % text is hidden.
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Self.accessibilityLabel(for: state, limit: barLimit))
     }
 
-    private static func text(for state: State) -> String? {
+    private static func text(for state: MenuBarState) -> String? {
         switch state {
         case .loading: nil
         case .unavailable: "–"
-        case .value(let percent, _): "\(Int(min(max(percent, 0), 100).rounded()))%"
+        case .value(let percent, _): percent.percentText
         }
     }
 
-    static func barImage(for state: State, yellowAt: Int, redAt: Int) -> NSImage {
+    private static func accessibilityLabel(for state: MenuBarState, limit: BarLimit) -> String {
+        let name = "Claude Meter, \(limit.title)"
+        switch state {
+        case .loading: return "\(name), loading"
+        case .unavailable: return "\(name), unavailable"
+        case .value(let percent, let dimmed):
+            return "\(name), \(percent.percentText) used" + (dimmed ? ", out of date" : "")
+        }
+    }
+
+    static func barImage(for state: MenuBarState, yellowAt: Int, redAt: Int) -> NSImage {
         let percent: Double?
         let dimmed: Bool
         switch state {
@@ -45,7 +52,7 @@ struct MenuBarLabel: View {
             percent = nil
             dimmed = false
         case .value(let value, let isDimmed):
-            percent = min(max(value, 0), 100)
+            percent = value.clampedPercent
             dimmed = isDimmed
         }
         let fillColor = percent.map { Level(percent: $0, yellowAt: yellowAt, redAt: redAt).nsColor }

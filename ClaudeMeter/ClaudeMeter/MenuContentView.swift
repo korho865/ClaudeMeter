@@ -52,6 +52,23 @@ struct MenuContentView: View {
 
             Divider()
 
+            Footer(store: store)
+        }
+        .padding()
+        .frame(width: 300)
+        .onAppear { store.refreshIfAllowed() }
+    }
+}
+
+// MARK: - Footer
+
+private struct Footer: View {
+    let store: UsageStore
+
+    var body: some View {
+        // Redraws every 5 s so the Refresh button re-enables once the cooldown ends.
+        TimelineView(.periodic(from: .now, by: 5)) { context in
+            let canRefresh = store.canRefreshNow(at: context.date)
             HStack {
                 if let lastSuccess = store.lastSuccess {
                     Text("Updated \(lastSuccess, format: .dateTime.hour().minute())")
@@ -59,13 +76,20 @@ struct MenuContentView: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button("Refresh") { store.refreshIfStale() }
+                if store.isFetching {
+                    ProgressView()
+                        .controlSize(.small)
+                        .accessibilityLabel("Refreshing")
+                } else {
+                    Button("Refresh") { store.refreshIfAllowed() }
+                        .disabled(!canRefresh)
+                        .help(canRefresh
+                              ? "Fetch usage from Anthropic now"
+                              : "Just updated. To protect the shared rate limit, refresh is available again shortly.")
+                }
                 Button("Quit") { NSApp.terminate(nil) }
             }
         }
-        .padding()
-        .frame(width: 300)
-        .onAppear { store.refreshIfStale() }
     }
 }
 
@@ -79,12 +103,12 @@ private struct UsageRow<ResetText: View>: View {
     @ViewBuilder let resetText: (Date) -> ResetText
 
     var body: some View {
-        let percent = min(max(window?.percent ?? 0, 0), 100)
+        let percent = (window?.percent ?? 0).clampedPercent
         VStack(alignment: .leading, spacing: 4) {
             HStack {
                 Text(title)
                 Spacer()
-                Text(percentText).monospacedDigit()
+                Text(window?.percent.percentText ?? "–").monospacedDigit()
             }
             ProgressView(value: percent, total: 100)
                 .tint(Level(percent: percent, yellowAt: yellowAt, redAt: redAt).color)
@@ -94,11 +118,6 @@ private struct UsageRow<ResetText: View>: View {
                     .foregroundStyle(.secondary)
             }
         }
-    }
-
-    private var percentText: String {
-        guard let percent = window?.percent else { return "–" }
-        return "\(Int(min(max(percent, 0), 100).rounded()))%"
     }
 }
 
@@ -117,11 +136,11 @@ private struct CurrentSessionSection: View {
 
                 if let status, status.isFresh(now: context.date) {
                     let payload = status.payload
-                    let percent = min(max(payload.contextPercent ?? 0, 0), 100)
+                    let percent = (payload.contextPercent ?? 0).clampedPercent
                     HStack {
                         Text("Context")
                         Spacer()
-                        Text(payload.contextPercent.map { "\(Int(min(max($0, 0), 100).rounded()))%" } ?? "–")
+                        Text(payload.contextPercent.percentText)
                             .monospacedDigit()
                     }
                     ProgressView(value: percent, total: 100)
@@ -185,8 +204,8 @@ private struct InfoSection: View {
 private struct SettingsSection: View {
     let store: UsageStore
 
-    @AppStorage(SettingsKey.barLimit) private var barLimit = BarLimit.session
-    @AppStorage(SettingsKey.showPercent) private var showPercent = true
+    @AppStorage(SettingsKey.barLimit) private var barLimit = SettingsKey.defaultBarLimit
+    @AppStorage(SettingsKey.showPercent) private var showPercent = SettingsKey.defaultShowPercent
     @AppStorage(SettingsKey.refreshMinutes) private var refreshMinutes = SettingsKey.defaultRefreshMinutes
     @AppStorage(SettingsKey.yellowAt) private var yellowAt = SettingsKey.defaultYellowAt
     @AppStorage(SettingsKey.redAt) private var redAt = SettingsKey.defaultRedAt

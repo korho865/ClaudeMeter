@@ -9,6 +9,8 @@ nonisolated enum SettingsKey {
     static let yellowAt = "yellowAt"
     static let redAt = "redAt"
 
+    static let defaultBarLimit = BarLimit.session
+    static let defaultShowPercent = true
     static let refreshChoices = [2, 5, 10]
     static let defaultRefreshMinutes = 5
     static let defaultYellowAt = 60
@@ -32,24 +34,88 @@ nonisolated enum BarLimit: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
-/// App state: the last good usage values, the current error, and the polling loop.
+/// What the menu bar item draws.
+nonisolated enum MenuBarState: Equatable, Sendable {
+    case loading
+    case unavailable
+    case value(Double, dimmed: Bool)
+}
+
+// MARK: - Policy (pure, tested)
+
+/// The store's decisions, kept free of the Keychain, network, clock and
+/// UserDefaults so they can be unit tested.
+nonisolated enum UsagePolicy {
+    /// Panel open / Refresh don't fetch more often than this.
+    static let manualCooldown: TimeInterval = 60
+    static let maxBackoffMinutes = 30
+
+    /// Wait after another HTTP 429: double the current interval, up to 30 min.
+    static func nextBackoff(afterInterval minutes: Int) -> Int {
+        min(maxBackoffMinutes, minutes * 2)
+    }
+
+    /// Whether a manual fetch may run now. The endpoint is rate-limited and shared
+    /// with Claude Code's own `/usage`, so this respects both the 60 s cooldown and,
+    /// while rate limited, the full backoff wait.
+    static func canFetchManually(lastAttempt: Date?, backoffMinutes: Int?, now: Date) -> Bool {
+        guard let lastAttempt else { return true }
+        let elapsed = now.timeIntervalSince(lastAttempt)
+        if let backoffMinutes, elapsed < Double(backoffMinutes * 60) { return false }
+        return elapsed > manualCooldown
+    }
+
+    /// No successful update for more than 2× the refresh interval.
+    static func isStale(lastSuccess: Date?, refreshMinutes: Int, now: Date) -> Bool {
+        guard let lastSuccess else { return false }
+        return now.timeIntervalSince(lastSuccess) > Double(refreshMinutes * 60 * 2)
+    }
+
+    /// - Parameters:
+    ///   - percent: the selected limit's value (already from the fallback if that's in use).
+    ///   - contextPercent: the active CLI session's context %, if any.
+    static func menuBarState(
+        for limit: BarLimit,
+        percent: Double?,
+        contextPercent: Double?,
+        error: UsageError?,
+        isUsingFallback: Bool,
+        isDimmed: Bool
+    ) -> MenuBarState {
+        // Context comes only from the status line, so API errors don't affect it.
+        if limit == .context {
+            return contextPercent.map { .value($0, dimmed: false) } ?? .unavailable
+        }
+        if isUsingFallback {
+            return percent.map { .value($0, dimmed: false) } ?? .unavailable
+        }
+        if let error, error.hidesValue { return .unavailable }
+        if let percent { return .value(percent, dimmed: isDimmed) }
+        return error == nil ? .loading : .unavailable
+    }
+}
+
+// MARK: - Store
+
+/// App state: the last good usage values, the current error, and the polling loops.
 @Observable
 @MainActor
 final class UsageStore {
     private(set) var fiveHour: UsageWindow?
     private(set) var sevenDay: UsageWindow?
     private(set) var lastSuccess: Date?
+    private(set) var lastAttempt: Date?
+    private(set) var isFetching = false
     private(set) var error: UsageError?
     /// Set while rate limited; doubles on each 429, up to 30 min.
     private(set) var backoffMinutes: Int?
     /// Latest Claude Code status line data (Source B), fresh or not.
     private(set) var status: StatusBridge.Snapshot?
-    /// Whether `status` is fresh (written in the last 10 min). Stored, not computed,
-    /// so the menu bar redraws when a session goes stale.
+    /// Time-based flags are stored, not computed, because `@Observable` can't watch
+    /// the clock. The 15 s timer updates them so the menu bar redraws on change.
     private(set) var isSessionActive = false
+    private(set) var isStale = false
 
-    @ObservationIgnored private var isFetching = false
-    @ObservationIgnored private var lastAttempt: Date?
     @ObservationIgnored private var cachedToken: KeychainTokens.Token?
     /// A token the API answered 401 for. Skipped until Claude Code writes a new one.
     @ObservationIgnored private var rejectedToken: String?
@@ -59,7 +125,13 @@ final class UsageStore {
     /// How often the local status file is re-read. No network involved.
     private static let statusInterval: Duration = .seconds(15)
 
-    init() {
+    /// Unit tests run inside the app. Never read the Keychain or call the API then.
+    nonisolated static var isRunningTests: Bool {
+        ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+    }
+
+    init(startsAutomatically: Bool = !UsageStore.isRunningTests) {
+        guard startsAutomatically else { return }
         startPolling()
         startWatchingStatus()
     }
@@ -72,12 +144,6 @@ final class UsageStore {
     }
 
     var currentIntervalMinutes: Int { backoffMinutes ?? refreshMinutes }
-
-    /// No successful update for more than 2× the refresh interval.
-    var isStale: Bool {
-        guard let lastSuccess else { return false }
-        return Date.now.timeIntervalSince(lastSuccess) > Double(refreshMinutes * 60 * 2)
-    }
 
     /// The status line payload, only while Claude Code wrote it in the last 10 min.
     var activeSession: StatusPayload? {
@@ -96,35 +162,30 @@ final class UsageStore {
 
     /// The usage window for a limit; `nil` for `.context`, which isn't a usage limit.
     func window(for limit: BarLimit) -> UsageWindow? {
-        if isUsingFallback, let session = activeSession {
-            switch limit {
-            case .session: return session.fiveHour
-            case .weekly: return session.sevenDay
-            case .context: return nil
-            }
-        }
+        let (session, weekly) = isUsingFallback
+            ? (activeSession?.fiveHour, activeSession?.sevenDay)
+            : (fiveHour, sevenDay)
         switch limit {
-        case .session: return fiveHour
-        case .weekly: return sevenDay
+        case .session: return session
+        case .weekly: return weekly
         case .context: return nil
         }
     }
 
-    func menuBarState(for limit: BarLimit) -> MenuBarLabel.State {
-        // Context comes only from the status line, so API errors don't affect it.
-        if limit == .context {
-            guard let percent = activeSession?.contextPercent else { return .unavailable }
-            return .value(percent, dimmed: false)
-        }
-        if isUsingFallback {
-            guard let percent = window(for: limit)?.percent else { return .unavailable }
-            return .value(percent, dimmed: false)
-        }
-        if let error, error.hidesValue { return .unavailable }
-        if let percent = window(for: limit)?.percent {
-            return .value(percent, dimmed: isDimmed)
-        }
-        return error == nil ? .loading : .unavailable
+    func menuBarState(for limit: BarLimit) -> MenuBarState {
+        UsagePolicy.menuBarState(
+            for: limit,
+            percent: window(for: limit)?.percent,
+            contextPercent: activeSession?.contextPercent,
+            error: error,
+            isUsingFallback: isUsingFallback,
+            isDimmed: isDimmed
+        )
+    }
+
+    /// Time-based; views that show it should redraw periodically.
+    func canRefreshNow(at now: Date = .now) -> Bool {
+        UsagePolicy.canFetchManually(lastAttempt: lastAttempt, backoffMinutes: backoffMinutes, now: now)
     }
 
     var errorMessage: String? {
@@ -135,6 +196,8 @@ final class UsageStore {
         case .needsLogin: "Open Claude Code to refresh login."
         case .rateLimited: "Rate limited, retrying in \(currentIntervalMinutes) min"
         case .offline: "Can't reach Anthropic. Retrying."
+        case .serverError(let status): "Anthropic is having problems (HTTP \(status)). Retrying."
+        case .unexpectedStatus(let status): "Anthropic answered HTTP \(status). The usage endpoint may have changed."
         case .formatChanged: "Usage format changed. Update the app."
         }
     }
@@ -165,28 +228,34 @@ final class UsageStore {
         }
     }
 
-    /// For panel open and the Refresh button: the endpoint is rate-limited and
-    /// shared with Claude Code, so only fetch if the last try was over 60 s ago.
-    /// The status file is local, so it's always re-read.
-    func refreshIfStale() {
-        readStatus()
-        if let lastAttempt, Date.now.timeIntervalSince(lastAttempt) <= 60 { return }
-        Task { await fetch() }
-    }
-
-    // MARK: Fetching
-
     /// Re-reads the status file every 15 s so the context % in the menu bar follows
-    /// the CLI closely. Only touches a local file; never calls the API.
+    /// the CLI closely, and updates the time-based flags. Never calls the API.
     private func startWatchingStatus() {
         statusTask?.cancel()
         statusTask = Task { [weak self] in
             while !Task.isCancelled {
                 self?.readStatus()
+                self?.updateStaleness()
                 try? await Task.sleep(for: Self.statusInterval)
             }
         }
     }
+
+    /// For panel open and the Refresh button. The status file is local, so it's
+    /// always re-read; the API only if `canRefreshNow()` allows it.
+    func refreshIfAllowed() {
+        readStatus()
+        updateStaleness()
+        guard canRefreshNow() else { return }
+        Task { await fetch() }
+    }
+
+    private func updateStaleness() {
+        let stale = UsagePolicy.isStale(lastSuccess: lastSuccess, refreshMinutes: refreshMinutes, now: .now)
+        if stale != isStale { isStale = stale }
+    }
+
+    // MARK: Fetching
 
     /// Reads Source B. Cheap: one small local file.
     func readStatus() {
@@ -199,7 +268,10 @@ final class UsageStore {
     func fetch() async {
         guard !isFetching else { return }
         isFetching = true
-        defer { isFetching = false }
+        defer {
+            isFetching = false
+            updateStaleness()
+        }
         lastAttempt = .now
         readStatus()
 
@@ -220,7 +292,7 @@ final class UsageStore {
             }
         } catch let usageError as UsageError {
             if usageError == .rateLimited {
-                backoffMinutes = min(30, currentIntervalMinutes * 2)
+                backoffMinutes = UsagePolicy.nextBackoff(afterInterval: currentIntervalMinutes)
             }
             error = usageError
         } catch {

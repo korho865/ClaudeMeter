@@ -8,7 +8,7 @@ nonisolated enum Level: Equatable, Sendable {
     case red
 
     init(percent: Double, yellowAt: Int, redAt: Int) {
-        let clamped = min(max(percent, 0), 100)
+        let clamped = percent.clampedPercent
         if clamped >= Double(redAt) {
             self = .red
         } else if clamped >= Double(yellowAt) {
@@ -34,4 +34,19 @@ nonisolated enum Level: Equatable, Sendable {
         case .red: .systemRed
         }
     }
+}
+
+// MARK: - Percent helpers
+
+extension Double {
+    /// The value clamped to 0–100.
+    nonisolated var clampedPercent: Double { Swift.min(Swift.max(self, 0), 100) }
+
+    /// The clamped value as whole-number text, e.g. `62%`.
+    nonisolated var percentText: String { "\(Int(clampedPercent.rounded()))%" }
+}
+
+extension Optional<Double> {
+    /// Like `Double.percentText`, or `–` when there's no value.
+    nonisolated var percentText: String { map(\.percentText) ?? "–" }
 }

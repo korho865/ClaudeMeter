@@ -34,7 +34,7 @@ nonisolated struct UsageWindow: Decodable, Equatable, Sendable {
 }
 
 /// The parts of the usage response that v1 uses. All other keys are ignored.
-nonisolated struct UsageResponse: Decodable, Equatable, Sendable {
+nonisolated struct UsageResponse: Decodable, Sendable {
     let fiveHour: UsageWindow?
     let sevenDay: UsageWindow?
 
@@ -56,14 +56,20 @@ nonisolated enum UsageError: Error, Equatable, Sendable {
     case accessDenied
     case needsLogin
     case rateLimited
+    /// No response at all: no connection, DNS failure, timeout.
     case offline
+    /// HTTP 5xx: Anthropic's side is having problems.
+    case serverError(status: Int)
+    /// Any other unexpected HTTP status (403, 404, …). Most likely the undocumented
+    /// endpoint changed or was removed.
+    case unexpectedStatus(Int)
     case formatChanged
 
     /// Errors where the menu bar shows `–` instead of the last value.
     var hidesValue: Bool {
         switch self {
-        case .noLogin, .accessDenied, .needsLogin, .formatChanged: true
-        case .rateLimited, .offline: false
+        case .noLogin, .accessDenied, .needsLogin, .unexpectedStatus, .formatChanged: true
+        case .rateLimited, .offline, .serverError: false
         }
     }
 }
@@ -87,7 +93,7 @@ nonisolated enum ISODate {
 
 /// Reads Claude Code's OAuth tokens from the Keychain. Never writes, never refreshes.
 nonisolated enum KeychainTokens {
-    struct Token: Sendable, Equatable {
+    struct Token: Sendable {
         let accessToken: String
         let expiresAt: Date
     }
@@ -219,9 +225,17 @@ nonisolated enum UsageAPI {
 
         switch http.statusCode {
         case 200: return try decode(data)
-        case 401: throw UsageError.needsLogin
-        case 429: throw UsageError.rateLimited
-        default: throw UsageError.offline
+        default: throw error(forStatus: http.statusCode)
+        }
+    }
+
+    /// Maps a non-200 HTTP status to an error. Pure, so it's testable.
+    static func error(forStatus status: Int) -> UsageError {
+        switch status {
+        case 401: .needsLogin
+        case 429: .rateLimited
+        case 500...599: .serverError(status: status)
+        default: .unexpectedStatus(status)
         }
     }
 

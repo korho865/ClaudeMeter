@@ -59,6 +59,8 @@ If you already have a `statusLine` command, keep it and chain it from the script
 
 Restart any running `claude` session. After the next reply, the panel shows the session.
 
+If you run several `claude` sessions at once, Current session (and Context in the menu bar) shows whichever one replied last.
+
 **Only the Claude Code CLI runs the status line.** The Claude desktop app and Xcode's Claude integration don't, so their sessions don't appear under Current session. The usage limits include all of them.
 
 ## How it works
@@ -95,7 +97,7 @@ flowchart LR
 | Current session | Claude Code's official [`statusLine`](https://code.claude.com/docs/en/statusline) hook: [`scripts/claude-meter-statusline.sh`](scripts/claude-meter-statusline.sh) writes its JSON to `~/.claude/claude-meter-status.json` |
 | Fallback | If the endpoint fails and the status line data is less than 10 minutes old, the limits come from the status line, with the caption "from Claude Code status line" |
 
-- The endpoint is rate-limited and shared with Claude Code's own `/usage`, so ClaudeMeter polls gently: every 2–10 minutes, at most once a minute when you open the panel or press Refresh, and with a growing wait (up to 30 min) after a rate-limit response.
+- The endpoint is rate-limited and shared with Claude Code's own `/usage`, so ClaudeMeter polls gently: every 2–10 minutes, at most once a minute when you open the panel or press Refresh (the button is greyed out until then), and with a growing wait (up to 30 min) after a rate-limit response. During that wait, opening the panel or pressing Refresh doesn't send requests either.
 - The status line file is considered stale after 10 minutes without an update.
 
 ## Privacy and security
@@ -113,6 +115,8 @@ flowchart LR
 | Open Claude Code to refresh login | The saved login expired. Use Claude Code once and the meter picks up the new login. |
 | Rate limited, retrying in N min | The endpoint is shared with Claude Code; ClaudeMeter waits and retries. |
 | Can't reach Anthropic | Check your connection. The last values stay visible, dimmed. |
+| Anthropic is having problems (HTTP 5xx) | A temporary server error. ClaudeMeter retries on its own; the last values stay visible, dimmed. |
+| Anthropic answered HTTP 403 / 404 … | The undocumented endpoint probably changed or was removed. The status line fallback is used if available. |
 | Usage format changed | The undocumented endpoint changed. The status line fallback is used if available. |
 | No active Claude Code session | Check the `statusLine` setup above and that you're using the CLI. |
 
