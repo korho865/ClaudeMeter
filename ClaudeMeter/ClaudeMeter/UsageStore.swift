@@ -15,10 +15,11 @@ nonisolated enum SettingsKey {
     static let defaultRedAt = 85
 }
 
-/// Which limit the menu bar shows.
+/// What the menu bar shows: one of the usage limits, or the CLI session's context window.
 nonisolated enum BarLimit: String, CaseIterable, Identifiable, Sendable {
     case session
     case weekly
+    case context
 
     var id: Self { self }
 
@@ -26,6 +27,7 @@ nonisolated enum BarLimit: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .session: "Session"
         case .weekly: "Weekly"
+        case .context: "Context"
         }
     }
 }
@@ -42,6 +44,9 @@ final class UsageStore {
     private(set) var backoffMinutes: Int?
     /// Latest Claude Code status line data (Source B), fresh or not.
     private(set) var status: StatusBridge.Snapshot?
+    /// Whether `status` is fresh (written in the last 10 min). Stored, not computed,
+    /// so the menu bar redraws when a session goes stale.
+    private(set) var isSessionActive = false
 
     @ObservationIgnored private var isFetching = false
     @ObservationIgnored private var lastAttempt: Date?
@@ -49,9 +54,14 @@ final class UsageStore {
     /// A token the API answered 401 for. Skipped until Claude Code writes a new one.
     @ObservationIgnored private var rejectedToken: String?
     @ObservationIgnored private var pollTask: Task<Void, Never>?
+    @ObservationIgnored private var statusTask: Task<Void, Never>?
+
+    /// How often the local status file is re-read. No network involved.
+    private static let statusInterval: Duration = .seconds(15)
 
     init() {
         startPolling()
+        startWatchingStatus()
     }
 
     // MARK: Derived state
@@ -71,7 +81,7 @@ final class UsageStore {
 
     /// The status line payload, only while Claude Code wrote it in the last 10 min.
     var activeSession: StatusPayload? {
-        guard let status, status.isFresh() else { return nil }
+        guard isSessionActive, let status else { return nil }
         return status.payload
     }
 
@@ -84,20 +94,28 @@ final class UsageStore {
     /// unless fresh fallback values are shown instead.
     var isDimmed: Bool { (error != nil || isStale) && !isUsingFallback }
 
+    /// The usage window for a limit; `nil` for `.context`, which isn't a usage limit.
     func window(for limit: BarLimit) -> UsageWindow? {
         if isUsingFallback, let session = activeSession {
             switch limit {
             case .session: return session.fiveHour
             case .weekly: return session.sevenDay
+            case .context: return nil
             }
         }
         switch limit {
         case .session: return fiveHour
         case .weekly: return sevenDay
+        case .context: return nil
         }
     }
 
     func menuBarState(for limit: BarLimit) -> MenuBarLabel.State {
+        // Context comes only from the status line, so API errors don't affect it.
+        if limit == .context {
+            guard let percent = activeSession?.contextPercent else { return .unavailable }
+            return .value(percent, dimmed: false)
+        }
         if isUsingFallback {
             guard let percent = window(for: limit)?.percent else { return .unavailable }
             return .value(percent, dimmed: false)
@@ -158,10 +176,24 @@ final class UsageStore {
 
     // MARK: Fetching
 
+    /// Re-reads the status file every 15 s so the context % in the menu bar follows
+    /// the CLI closely. Only touches a local file; never calls the API.
+    private func startWatchingStatus() {
+        statusTask?.cancel()
+        statusTask = Task { [weak self] in
+            while !Task.isCancelled {
+                self?.readStatus()
+                try? await Task.sleep(for: Self.statusInterval)
+            }
+        }
+    }
+
     /// Reads Source B. Cheap: one small local file.
     func readStatus() {
         let snapshot = StatusBridge.read()
         if snapshot != status { status = snapshot }
+        let active = snapshot?.isFresh() ?? false
+        if active != isSessionActive { isSessionActive = active }
     }
 
     func fetch() async {

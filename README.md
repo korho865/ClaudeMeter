@@ -8,11 +8,11 @@ A small macOS menu bar app that shows how much of your Claude subscription usage
 
 ## What it shows
 
-- **In the menu bar:** a small bar colored green, yellow or red by how much you've used, with an optional `62%` label. It shows the 5-hour session limit or the weekly limit (your choice).
+- **In the menu bar:** a small bar colored green, yellow or red by how much you've used, with an optional `62%` label. It shows the 5-hour session limit, the weekly limit, or the context window of your current Claude Code CLI session (your choice).
 - **In the panel** (click the bar):
   - **Usage:** the 5-hour session limit and the weekly limit, each with % used and when it resets.
   - **Current session:** for the Claude Code CLI session you're using now: context window %, model and project folder.
-  - **Settings:** which limit the menu bar shows, show percentage, refresh interval (2 / 5 / 10 min), yellow and red thresholds, launch at login.
+  - **Settings:** what the menu bar shows (Session / Weekly / Context), show percentage, refresh interval (2 / 5 / 10 min), yellow and red thresholds, launch at login.
   - **Info**, last updated time, Refresh and Quit.
 
 There's no Dock icon, no window and no third-party code; it uses only Apple frameworks.

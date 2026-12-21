@@ -143,18 +143,39 @@ private struct CurrentSessionSection: View {
     }
 }
 
+// MARK: - Disclosure header
+
+/// A DisclosureGroup label that fills the whole row, so clicking anywhere on
+/// the title line opens or closes the section, not just the arrow.
+private struct DisclosureHeader: View {
+    let title: String
+    @Binding var isExpanded: Bool
+
+    var body: some View {
+        Text(title)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                withAnimation(.easeInOut(duration: 0.15)) { isExpanded.toggle() }
+            }
+            .accessibilityAddTraits(.isButton)
+    }
+}
+
 // MARK: - Info
 
 private struct InfoSection: View {
     @State private var isExpanded = false
 
     var body: some View {
-        DisclosureGroup("Info", isExpanded: $isExpanded) {
+        DisclosureGroup(isExpanded: $isExpanded) {
             Text("Current session works only with the Claude Code CLI (claude in Terminal). The Claude desktop app and Xcode's Claude integration don't run the status line, so their sessions don't appear there. The usage limits above include all of them.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.top, 6)
+        } label: {
+            DisclosureHeader(title: "Info", isExpanded: $isExpanded)
         }
     }
 }
@@ -176,14 +197,25 @@ private struct SettingsSection: View {
     @State private var loginItemNote: String?
 
     var body: some View {
-        DisclosureGroup("Settings", isExpanded: $isExpanded) {
+        DisclosureGroup(isExpanded: $isExpanded) {
             VStack(alignment: .leading, spacing: 8) {
-                Picker("Menu bar shows", selection: $barLimit) {
-                    ForEach(BarLimit.allCases) { limit in
-                        Text(limit.title).tag(limit)
+                // Title on its own line so three segments fit the 300 pt panel.
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Menu bar shows")
+                    Picker("Menu bar shows", selection: $barLimit) {
+                        ForEach(BarLimit.allCases) { limit in
+                            Text(limit.title).tag(limit)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    if barLimit == .context {
+                        Text("Context of the active Claude Code CLI session. Shows – when there's none.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                .pickerStyle(.segmented)
 
                 Toggle("Show percentage", isOn: $showPercent)
 
@@ -210,6 +242,8 @@ private struct SettingsSection: View {
                 }
             }
             .padding(.top, 6)
+        } label: {
+            DisclosureHeader(title: "Settings", isExpanded: $isExpanded)
         }
         .onAppear(perform: readLoginItemStatus)
         .onChange(of: refreshMinutes) {
