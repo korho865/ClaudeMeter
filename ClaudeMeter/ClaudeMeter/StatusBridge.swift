@@ -5,6 +5,8 @@ import Foundation
 /// The parts of Claude Code's status line JSON that the app uses.
 /// Every field is optional and decoded leniently; all other keys are ignored.
 nonisolated struct StatusPayload: Decodable, Equatable, Sendable {
+    /// Used to find this session's todo steps file.
+    let sessionID: String?
     let modelName: String?
     let currentDir: String?
     /// Measured against the auto-compact window. `null` early in a session.
@@ -22,6 +24,7 @@ nonisolated struct StatusPayload: Decodable, Equatable, Sendable {
 
     private enum Keys: String, CodingKey {
         case model, workspace, cwd
+        case sessionID = "session_id"
         case contextWindow = "context_window"
         case rateLimits = "rate_limits"
         case displayName = "display_name"
@@ -34,6 +37,8 @@ nonisolated struct StatusPayload: Decodable, Equatable, Sendable {
 
     init(from decoder: Decoder) throws {
         let root = try decoder.container(keyedBy: Keys.self)
+
+        sessionID = try? root.decodeIfPresent(String.self, forKey: .sessionID)
 
         let model = try? root.nestedContainer(keyedBy: Keys.self, forKey: .model)
         modelName = try? model?.decodeIfPresent(String.self, forKey: .displayName)

@@ -31,7 +31,7 @@ struct MenuContentView: View {
 
             Divider()
 
-            CurrentSessionSection(status: store.status, yellowAt: yellowAt, redAt: redAt)
+            CurrentSessionSection(status: store.status, steps: store.taskProgress, yellowAt: yellowAt, redAt: redAt)
 
             Divider()
 
@@ -106,6 +106,8 @@ private struct UsageRow<ResetText: View>: View {
 
 private struct CurrentSessionSection: View {
     let status: StatusBridge.Snapshot?
+    /// Only set when "Show todo steps" is on and the hook has recognized data.
+    let steps: TaskProgress?
     let yellowAt: Int
     let redAt: Int
 
@@ -130,6 +132,21 @@ private struct CurrentSessionSection: View {
                         .font(.caption)
                         .lineLimit(1)
                         .truncationMode(.middle)
+                    if let steps {
+                        HStack {
+                            Text("Steps")
+                            Spacer()
+                            Text("\(steps.completed)/\(steps.total)").monospacedDigit()
+                        }
+                        .padding(.top, 4)
+                        ProgressView(value: Double(steps.completed), total: Double(max(steps.total, 1)))
+                        if let current = steps.current {
+                            Text(current)
+                                .font(.caption)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                    }
                     Text("updated \(status.modifiedAt, format: .relative(presentation: .named))")
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -150,11 +167,14 @@ private struct InfoSection: View {
 
     var body: some View {
         DisclosureGroup("Info", isExpanded: $isExpanded) {
-            Text("Current session works only with the Claude Code CLI (claude in Terminal). The Claude desktop app and Xcode's Claude integration don't run the status line, so their sessions don't appear there. The usage limits above include all of them.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.top, 6)
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Current session works only with the Claude Code CLI (claude in Terminal). The Claude desktop app and Xcode's Claude integration don't run the status line, so their sessions don't appear there. The usage limits above include all of them.")
+                Text("Todo steps also need the task hook from the README, and appear only when Claude keeps a task list.")
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.top, 6)
         }
     }
 }
@@ -169,6 +189,7 @@ private struct SettingsSection: View {
     @AppStorage(SettingsKey.refreshMinutes) private var refreshMinutes = SettingsKey.defaultRefreshMinutes
     @AppStorage(SettingsKey.yellowAt) private var yellowAt = SettingsKey.defaultYellowAt
     @AppStorage(SettingsKey.redAt) private var redAt = SettingsKey.defaultRedAt
+    @AppStorage(SettingsKey.showTodoSteps) private var showTodoSteps = false
 
     @State private var isExpanded = false
     /// Mirrors `SMAppService.mainApp.status`; never stored by the app itself.
@@ -198,6 +219,8 @@ private struct SettingsSection: View {
                 Stepper("Yellow at \(yellowAt)%", value: $yellowAt, in: 5...max(5, redAt - 5), step: 5)
                 Stepper("Red at \(redAt)%", value: $redAt, in: min(100, yellowAt + 5)...100, step: 5)
 
+                Toggle("Show todo steps", isOn: $showTodoSteps)
+
                 Toggle("Launch at login", isOn: Binding(
                     get: { launchAtLogin },
                     set: { setLaunchAtLogin($0) }
@@ -215,6 +238,10 @@ private struct SettingsSection: View {
         .onChange(of: refreshMinutes) {
             // Reschedule the poll loop for the new interval.
             store.startPolling()
+        }
+        .onChange(of: showTodoSteps) {
+            // Show or hide steps right away instead of at the next poll.
+            store.readStatus()
         }
     }
 

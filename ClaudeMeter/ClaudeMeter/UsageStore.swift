@@ -8,6 +8,8 @@ nonisolated enum SettingsKey {
     static let refreshMinutes = "refreshMinutes"
     static let yellowAt = "yellowAt"
     static let redAt = "redAt"
+    /// Phase 5: show todo steps (e.g. 3/7). Off by default; needs the PostToolUse hook.
+    static let showTodoSteps = "showTodoSteps"
 
     static let refreshChoices = [2, 5, 10]
     static let defaultRefreshMinutes = 5
@@ -42,6 +44,8 @@ final class UsageStore {
     private(set) var backoffMinutes: Int?
     /// Latest Claude Code status line data (Source B), fresh or not.
     private(set) var status: StatusBridge.Snapshot?
+    /// Todo steps of the active session, when the setting is on and the hook has data.
+    private(set) var taskProgress: TaskProgress?
 
     @ObservationIgnored private var isFetching = false
     @ObservationIgnored private var lastAttempt: Date?
@@ -158,10 +162,17 @@ final class UsageStore {
 
     // MARK: Fetching
 
-    /// Reads Source B. Cheap: one small local file.
+    /// Reads Source B and, if enabled, the todo steps. Cheap: small local files.
     func readStatus() {
         let snapshot = StatusBridge.read()
         if snapshot != status { status = snapshot }
+
+        var progress: TaskProgress?
+        if UserDefaults.standard.bool(forKey: SettingsKey.showTodoSteps),
+           let snapshot, snapshot.isFresh() {
+            progress = TaskBridge.read(sessionID: snapshot.payload.sessionID)
+        }
+        if progress != taskProgress { taskProgress = progress }
     }
 
     func fetch() async {

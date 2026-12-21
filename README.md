@@ -11,8 +11,8 @@ A small macOS menu bar app that shows how much of your Claude subscription usage
 - **In the menu bar:** a small bar colored green, yellow or red by how much you've used, with an optional `62%` label. It shows the 5-hour session limit or the weekly limit (your choice).
 - **In the panel** (click the bar):
   - **Usage:** the 5-hour session limit and the weekly limit, each with % used and when it resets.
-  - **Current session:** for the Claude Code CLI session you're using now: context window %, model and project folder.
-  - **Settings:** which limit the menu bar shows, show percentage, refresh interval (2 / 5 / 10 min), yellow and red thresholds, launch at login.
+  - **Current session:** for the Claude Code CLI session you're using now: context window %, model and project folder. Optionally also its todo steps, e.g. `Steps 3/7` and the step being worked on.
+  - **Settings:** which limit the menu bar shows, show percentage, refresh interval (2 / 5 / 10 min), yellow and red thresholds, show todo steps, launch at login.
   - **Info**, last updated time, Refresh and Quit.
 
 There's no Dock icon, no window and no third-party code; it uses only Apple frameworks.
@@ -61,6 +61,31 @@ Restart any running `claude` session. After the next reply, the panel shows the 
 
 **Only the Claude Code CLI runs the status line.** The Claude desktop app and Xcode's Claude integration don't, so their sessions don't appear under Current session. The usage limits include all of them.
 
+### 5. Todo steps (optional)
+
+To show how far Claude is through its task list (e.g. `Steps 3/7`), add a `PostToolUse` hook to `~/.claude/settings.json`, next to `statusLine`:
+
+```json
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "TodoWrite|TaskCreate|TaskUpdate",
+        "hooks": [
+          { "type": "command", "command": "/path/to/ClaudeMeter/scripts/claude-meter-tasks.sh" }
+        ]
+      }
+    ]
+  }
+}
+```
+
+Then turn on **Settings → Show todo steps** in the panel.
+
+- The hook saves each task tool call to `~/.claude/claude-meter-tasks/<session id>.jsonl`. Files untouched for a day are deleted automatically.
+- Both task formats are supported: the older `TodoWrite` (sends the whole list) and the newer `TaskCreate` / `TaskUpdate` (send one change each). If the format isn't recognized, nothing is shown.
+- Steps only appear while Claude actually keeps a task list, which it does for multi-step work. In Claude Code 2.1.311 the task tools weren't available in `claude -p` (non-interactive) mode.
+
 ## How it works
 
 ```mermaid
@@ -70,6 +95,8 @@ flowchart LR
         CLI["Claude Code CLI<br/>(claude in Terminal)"]
         SH["scripts/<br/>claude-meter-statusline.sh"]
         FILE["~/.claude/<br/>claude-meter-status.json"]
+        HOOK["scripts/<br/>claude-meter-tasks.sh"]
+        TASKS["~/.claude/claude-meter-tasks/<br/>one .jsonl file per session"]
         APP(["ClaudeMeter"])
         MB["Menu bar:<br/>colored bar + %"]
         PANEL["Panel:<br/>Usage · Current session<br/>Settings · Info"]
@@ -82,12 +109,16 @@ flowchart LR
     CLI -- "a · status line JSON<br/>after each reply" --> SH
     SH -- "b · writes" --> FILE
     FILE -- "c · context %, model, folder<br/>+ backup limits" --> APP
+    CLI -. "d · task tool calls<br/>(PostToolUse hook)" .-> HOOK
+    HOOK -. "e · appends" .-> TASKS
+    TASKS -. "f · todo steps 3/7<br/>(optional)" .-> APP
     APP --> MB
     APP --> PANEL
 ```
 
 - **Steps 1–3 (usage limits):** ClaudeMeter reads Claude Code's login token from the Keychain and asks Anthropic's usage endpoint how much of the 5-hour and weekly limits you've used. This covers Claude usage from every app: CLI, desktop, web, Xcode.
 - **Steps a–c (current session):** after each reply, the Claude Code CLI runs its status line command. The bridge script saves that JSON to a file, and ClaudeMeter reads the file. If the endpoint fails, the limits in this file are used as a backup.
+- **Steps d–f (todo steps, optional, dotted):** each time Claude creates or updates a task, a Claude Code hook saves the call to a file for that session. ClaudeMeter replays those calls to count finished steps. It uses the `session_id` from the status line to pick the right file.
 
 | Data | Source |
 |---|---|
